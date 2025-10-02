@@ -1,4 +1,4 @@
-﻿using HidSharp;
+﻿using HidApi;
 using System.Diagnostics;
 
 namespace PSHidInfo
@@ -36,8 +36,8 @@ namespace PSHidInfo
     /// </summary>
     public class PSHidDevice : IDisposable
     {
-        private readonly HidDevice _device;
-        private HidStream? _deviceStream;
+        private readonly Device _device;
+        private readonly ushort _productId;
         private readonly CancellationTokenSource _cancellationTokenSource;
 
         // Rolling statistics for frequency
@@ -67,22 +67,19 @@ namespace PSHidInfo
         /// Initializes a new instance of the PSHidDevice class.
         /// </summary>
         /// <param name="device">The HID device to manage.</param>
-        public PSHidDevice(HidDevice device)
+        public PSHidDevice(Device device, ushort productId)
         {
             _device = device;
+            _productId = productId;
             _cancellationTokenSource = new CancellationTokenSource();
         }
 
-        /// <summary>
-        /// Asynchronously starts the device, initializing the streams and starting the read/write tasks.
-        /// </summary>
         public async Task Start()
         {
             try
             {
-                _deviceStream = _device.Open();
                 var token = _cancellationTokenSource.Token;
-                Task ReadThreadTask = ReadThread(token);
+                Task ReadThreadTask = Task.Run(() => ReadThread(token), token);
                 Task WriteThreadTask = WriteThread(token);
 
                 Task firstTask = await Task.WhenAny(ReadThreadTask, WriteThreadTask);
@@ -99,36 +96,23 @@ namespace PSHidInfo
             }
         }
 
-        /// <summary>
-        /// The main loop for reading data from the HID device.
-        /// </summary>
-        private async Task ReadThread(CancellationToken token)
+        private void ReadThread(CancellationToken token)
         {
-            if (_deviceStream == null)
-            {
-                return;
-            }
-
-            int reportLength = _device.GetMaxOutputReportLength();
-            if (reportLength == 0)
-            {
-                throw new IOException("Cannot read output report! Max size is 0.");
-            }
+            // In my tests, the max input report length is 78, but we'll use a slightly larger buffer just in case.
+            byte[] reportBuffer = new byte[128];
 
             uint? lastDeviceTimeNullable = null;
 
-            byte[] reportBuffer = new byte[reportLength];
-
             // This is a bit of a hack. Might also want to support other PS controllers in the future?
-            bool isDualsense = _device.ProductID == 3302 || _device.ProductID == 3570;
+            bool isDualsense = _productId == 3302 || _productId == 3570;
 
             int deviceTimestampOffset = isDualsense ? 50 : 49;
 
-            while (!token.IsCancellationRequested && _deviceStream.CanRead)
+            while (!token.IsCancellationRequested)
             {
                 try
                 {
-                    int readLength = await _deviceStream.ReadAsync(reportBuffer, 0, reportLength);
+                    int readLength = _device.Read(reportBuffer);
 
                     for (int i = 0; i < readLength / 78; i++)
                     {
@@ -159,12 +143,10 @@ namespace PSHidInfo
         /// </summary>
         private async Task WriteThread(CancellationToken token)
         {
-            if (_deviceStream == null) return;
-
             Stopwatch stopwatch = new Stopwatch();
             byte[] featureReport = new byte[0x40];
 
-            while (!token.IsCancellationRequested && _deviceStream.CanWrite)
+            while (!token.IsCancellationRequested)
             {
                 try
                 {
@@ -181,18 +163,15 @@ namespace PSHidInfo
                         var crc = CRC32.CalculateCrc32(0x53, featureReport);
                         BitConverter.GetBytes(crc).CopyTo(featureReport, featureReport.Length - 4);
 
-                        _deviceStream.SetFeature(featureReport);
-
-                        featureReport.AsSpan().Fill(0);
-                        featureReport[0] = 0x81; // Report ID
+                        _device.SendFeatureReport(featureReport);
 
                         stopwatch.Restart();
-                        _deviceStream.GetFeature(featureReport);
+                        var featureReportResult = _device.GetFeatureReport(0x81, 0x40);
                         stopwatch.Stop();
 
-                        if (featureReport[1] == 0x09 && featureReport[2] == 0x1a)
+                        if (featureReportResult[1] == 0x09 && featureReportResult[2] == 0x1a)
                         {
-                            OnRateUpdated(new RateEventArgs((Rate)featureReport[4]));
+                            OnRateUpdated(new RateEventArgs((Rate)featureReportResult[4]));
                         }
                     }, token);
 
@@ -217,8 +196,6 @@ namespace PSHidInfo
         /// </summary>
         public void SetPollingRate(Rate newRate)
         {
-            if (_deviceStream == null || !_deviceStream.CanWrite) return;
-
             byte[] featureReport = new byte[0x30];
             featureReport.AsSpan().Fill(0);
 
@@ -230,16 +207,14 @@ namespace PSHidInfo
             BitConverter.GetBytes(rate).CopyTo(featureReport, 2);
             uint crc = CRC32.CalculateCrc32(0x53, featureReport);
             BitConverter.GetBytes(crc).CopyTo(featureReport, 0x2C);
-            _deviceStream.SetFeature(featureReport);
-            _deviceStream.Flush();
+            _device.SendFeatureReport(featureReport);
 
             // Then, send the new rate
             rate = (int)newRate + (((int)newRate / 6) << 16);
             BitConverter.GetBytes(rate).CopyTo(featureReport, 2);
             crc = CRC32.CalculateCrc32(0x53, featureReport);
             BitConverter.GetBytes(crc).CopyTo(featureReport, 0x2C);
-            _deviceStream.SetFeature(featureReport);
-            _deviceStream.Flush();
+            _device.SendFeatureReport(featureReport);
 
             // Reset statistics after changing the rate
             _rollingAverage.Reset();
@@ -269,8 +244,9 @@ namespace PSHidInfo
         public void Dispose()
         {
             _cancellationTokenSource.Cancel();
-            _deviceStream?.Dispose();
+            _device?.Dispose();
             _cancellationTokenSource.Dispose();
+            Hid.Exit();
             GC.SuppressFinalize(this);
         }
     }

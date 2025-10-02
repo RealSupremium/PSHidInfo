@@ -1,6 +1,6 @@
 ﻿using Avalonia.Controls;
 using Avalonia.Threading;
-using HidSharp;
+using HidApi;
 using MsBox.Avalonia;
 using MsBox.Avalonia.Dto;
 using MsBox.Avalonia.Enums;
@@ -11,7 +11,7 @@ namespace PSHidInfo
 {
     public partial class MainWindow : Window
     {
-        private ObservableCollection<HidDevice> _devices;
+        private ObservableCollection<DeviceInfo> _devices;
         private PSHidDevice? _deviceManager;
 
         private bool _ignoreEvent = false;
@@ -19,12 +19,12 @@ namespace PSHidInfo
         public MainWindow()
         {
             InitializeComponent();
-            _devices = new ObservableCollection<HidDevice>();
+            _devices = new ObservableCollection<DeviceInfo>();
             DeviceSelector.ItemsSource = _devices;
 
             try
             {
-                foreach (var deviceInfo in DeviceList.Local.GetHidDevices(vendorID: 1356))
+                foreach (var deviceInfo in Hid.Enumerate(1356))
                 {
                     _devices.Add(deviceInfo);
                 }
@@ -50,11 +50,12 @@ namespace PSHidInfo
 
         private async Task StartDevice()
         {
-            if (DeviceSelector.SelectedItem is HidDevice selectedDevice)
+            if (DeviceSelector.SelectedItem is DeviceInfo selectedDevice)
             {
                 try
                 {
-                    _deviceManager = new PSHidDevice(selectedDevice);
+                    var device = selectedDevice.ConnectToDevice();
+                    _deviceManager = new PSHidDevice(device, selectedDevice.ProductId);
                     _deviceManager.FrequencyDataUpdated += DeviceManager_FrequencyDataUpdated;
                     _deviceManager.LatencyDataUpdated += DeviceManager_LatencyDataUpdated;
                     _deviceManager.RateUpdated += DeviceManager_RateUpdated;
@@ -62,7 +63,7 @@ namespace PSHidInfo
                 }
                 catch (Exception ex)
                 {
-                    ShowMessageBox($"Device Error for {selectedDevice.DevicePath}:\n{ex.Message}");
+                    ShowMessageBox(string.Format("Device Error for {0}:\n{1}", selectedDevice.Path, ex.Message));
                     _deviceManager?.Dispose();
                     _deviceManager = null;
                 }
@@ -73,7 +74,9 @@ namespace PSHidInfo
         {
             Dispatcher.UIThread.InvokeAsync(() =>
             {
-                Latency.Text = $"Median {e.Median:F3} ms\r\nDeviation {e.Deviation:F3} ms\r\nAverage {e.Average:F3} ms";
+                Latency.Text = $@"Median {e.Median:F3} ms
+Deviation {e.Deviation:F3} ms
+Average {e.Average:F3} ms";
             });
         }
 
@@ -81,7 +84,9 @@ namespace PSHidInfo
         {
             Dispatcher.UIThread.InvokeAsync(() =>
             {
-                Indicator.Text = $"Median {e.Median:F3} Hz\r\nDeviation {e.Deviation:F3} Hz\r\nAverage {e.Average:F3} Hz";
+                Indicator.Text = $@"Median {e.Median:F3} Hz
+Deviation {e.Deviation:F3} Hz
+Average {e.Average:F3} Hz";
             });
         }
 
@@ -124,7 +129,7 @@ namespace PSHidInfo
             _devices.Clear();
             try
             {
-                foreach (var deviceInfo in DeviceList.Local.GetHidDevices(vendorID: 1356))
+                foreach (var deviceInfo in Hid.Enumerate(1356))
                 {
                     _devices.Add(deviceInfo);
                 }

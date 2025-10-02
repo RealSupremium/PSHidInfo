@@ -3,12 +3,15 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:PSHidInfo"
+        xmlns:hid="clr-namespace:HidApi;assembly=HidApi.Net"
         mc:Ignorable="d" d:DesignWidth="720" d:DesignHeight="350"
         x:Class="PSHidInfo.MainWindow"
         Title="PS HID Info"
         Width="720" Height="350">
   <Grid Margin="10" RowDefinitions="Auto,Auto,*" ColumnDefinitions="*,*">
     <ComboBox x:Name="DeviceSelector"
+              DisplayMemberBinding="{Binding ProductString}"
+              x:DataType="hid:DeviceInfo"
               Grid.Row="0"
               Grid.Column="0"
               Grid.ColumnSpan="2"
